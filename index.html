@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Video Prep</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="header">
+        <div>
+          <h1>Video Prep</h1>
+          <p class="subtitle">Pre-encode SDR MP4 before uploading to X. Runs locally in your browser.</p>
+        </div>
+        <span id="mode-badge" class="badge" title="Threading mode">Checking...</span>
+      </header>
+
+      <section id="drop-zone" class="drop-zone" tabindex="0" role="button" aria-label="Choose or drop a video file">
+        <input id="file-input" type="file" accept="video/*,.mov,.mp4,.m4v" hidden />
+        <div id="drop-empty" class="drop-empty">
+          <div class="drop-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M12 16V4m0 0-4 4m4-4 4 4" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke-linecap="round" />
+            </svg>
+          </div>
+          <p class="drop-title">Drop a video here or tap to browse</p>
+          <p class="drop-hint">MP4, MOV, M4V. Nothing leaves your device.</p>
+        </div>
+
+        <div id="file-meta" class="file-meta" hidden>
+          <div class="file-meta-top">
+            <strong id="meta-name" class="meta-name"></strong>
+            <button id="change-btn" type="button" class="link-btn">Change</button>
+          </div>
+          <dl class="meta-grid">
+            <div>
+              <dt>Size</dt>
+              <dd id="meta-size">-</dd>
+            </div>
+            <div>
+              <dt>Resolution</dt>
+              <dd id="meta-res">-</dd>
+            </div>
+            <div>
+              <dt>Duration</dt>
+              <dd id="meta-duration">-</dd>
+            </div>
+            <div>
+              <dt>Orientation</dt>
+              <dd id="meta-orient">-</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+
+      <section class="controls" aria-label="Encoding settings">
+        <div class="control-group">
+          <span class="control-label">Resolution</span>
+          <div class="segmented" role="group" aria-label="Resolution">
+            <button type="button" class="seg-btn active" data-setting="resolution" data-value="720">720p</button>
+            <button type="button" class="seg-btn" data-setting="resolution" data-value="1080">1080p</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Frame rate</span>
+          <div class="segmented" role="group" aria-label="Frame rate">
+            <button type="button" class="seg-btn active" data-setting="fps" data-value="30">30 fps</button>
+            <button type="button" class="seg-btn" data-setting="fps" data-value="60">60 fps</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Denoise</span>
+          <div class="segmented" role="group" aria-label="Denoise">
+            <button type="button" class="seg-btn active" data-setting="denoise" data-value="on">Light</button>
+            <button type="button" class="seg-btn" data-setting="denoise" data-value="off">Off</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <span class="control-label">Preset</span>
+          <div class="segmented" role="group" aria-label="Encoder preset">
+            <button type="button" class="seg-btn active" data-setting="preset" data-value="medium">Medium</button>
+            <button type="button" class="seg-btn" data-setting="preset" data-value="slow">Slow</button>
+          </div>
+        </div>
+      </section>
+
+      <p id="profile-summary" class="profile-summary"></p>
+
+      <button id="run-btn" type="button" class="primary-btn" disabled>Encode video</button>
+
+      <section id="progress-panel" class="progress-panel" hidden aria-live="polite">
+        <div class="progress-top">
+          <span id="status-text">Preparing...</span>
+          <span id="progress-pct" class="tabular">0%</span>
+        </div>
+        <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-wrap">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+        <div class="progress-bottom tabular">
+          <span id="elapsed-text">Elapsed 0:00</span>
+          <span id="eta-text">ETA --:--</span>
+        </div>
+      </section>
+
+      <section id="result-panel" class="result-panel" hidden>
+        <div class="result-stats tabular">
+          <div>
+            <span class="stat-label">Original</span>
+            <strong id="res-orig-size">-</strong>
+          </div>
+          <div>
+            <span class="stat-label">Output</span>
+            <strong id="res-out-size">-</strong>
+          </div>
+          <div>
+            <span class="stat-label">Target</span>
+            <strong id="res-target">-</strong>
+          </div>
+        </div>
+        <div class="result-actions">
+          <a id="download-link" class="primary-btn download-btn" download>Download MP4</a>
+          <button id="reset-btn" type="button" class="secondary-btn">New file</button>
+        </div>
+      </section>
+
+      <p id="error-box" class="error-box" hidden role="alert"></p>
+
+      <footer class="footer">
+        Keep this tab open and screen awake while encoding. After downloading, upload via desktop web (x.com) or enable high-quality uploads in the X app.
+      </footer>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
+
