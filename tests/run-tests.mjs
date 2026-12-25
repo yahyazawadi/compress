@@ -11,6 +11,7 @@ import {
   buildFFmpegArgs,
   buildOutputName,
 } from '../encoder-config.js';
+import { probeMp4Buffer } from '../mp4-probe.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -173,6 +174,7 @@ try {
   await test('server serves same-origin vendor ffmpeg & worker scripts', async () => {
     for (const rel of [
       '/encoder-config.js',
+      '/mp4-probe.js',
       '/app.js',
       '/style.css',
       '/vendor/ffmpeg/ffmpeg.js',
@@ -239,6 +241,14 @@ if (fs.existsSync(FFMPEG) && fs.existsSync(FFPROBE)) {
 
   // ---------- 4. Real iPhone 18 Pro Max IMG_2795.MOV matrix (all 4 combos) ----------
   if (fs.existsSync(REAL_IPHONE_CLIP)) {
+    const mp4Info = probeMp4Buffer(fs.readFileSync(REAL_IPHONE_CLIP));
+    await test('mp4-probe.js skips apac and detects HDR on IMG_2795.MOV without FFmpeg', () => {
+      assert.ok(mp4Info, 'Expected moov probe result');
+      assert.equal(mp4Info.audioStreamIndex, 2);
+      assert.equal(mp4Info.hasAudio, true);
+      assert.equal(mp4Info.isHDR, true);
+    });
+
     const iphoneProbe = probeViaFFmpegLog(REAL_IPHONE_CLIP, true);
     await test('IMG_2795.MOV probe detects HDR/10-bit and picks AAC stream 2 (skips apac)', () => {
       assert.equal(iphoneProbe.audioStreamIndex, 2);

@@ -1,9 +1,9 @@
 import {
   getEncodingProfile,
-  parseProbeLog,
   buildFFmpegArgs,
   buildOutputName,
 } from './encoder-config.js';
+import { probeMp4File } from './mp4-probe.js';
 
 const FFMPEG_VERSION = '0.12.10';
 const CORE_VERSION = '0.12.6';
@@ -19,8 +19,10 @@ const state = {
   },
   busy: false,
   ffmpeg: null,
-  hasZscale: null,
-  logBuffer: [],
+  lastPct: 0,
+  lastStatus: '',
+  elapsedTimer: null,
+  logTail: [],
   outputUrl: null,
   startTime: 0,
   wakeLock: null,
@@ -100,26 +102,50 @@ function clearError() {
   els.errorBox.textContent = '';
 }
 
+function parseTimeFromLog(message) {
+  const m = String(message || '').match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+}
+
+function updateElapsedDisplay() {
+  if (state.startTime <= 0) return;
+  const elapsed = (performance.now() - state.startTime) / 1000;
+  els.elapsedText.textContent = `Elapsed ${formatTime(elapsed)}`;
+  if (state.lastPct > 3 && state.lastPct < 100) {
+    const total = elapsed / (state.lastPct / 100);
+    els.etaText.textContent = `ETA ${formatTime(Math.max(0, total - elapsed))}`;
+  } else if (state.lastPct >= 100) {
+    els.etaText.textContent = 'ETA 0:00';
+  } else {
+    els.etaText.textContent = 'ETA --:--';
+  }
+}
+
+function startElapsedTimer() {
+  stopElapsedTimer();
+  state.elapsedTimer = setInterval(updateElapsedDisplay, 500);
+}
+
+function stopElapsedTimer() {
+  if (state.elapsedTimer) {
+    clearInterval(state.elapsedTimer);
+    state.elapsedTimer = null;
+  }
+}
+
 function setProgress(pct, status) {
   const clamped = Math.max(0, Math.min(100, pct));
   const rounded = Math.round(clamped);
+  state.lastPct = clamped;
   els.progressFill.style.width = `${clamped.toFixed(1)}%`;
   els.progressPct.textContent = `${rounded}%`;
   els.progressBarWrap.setAttribute('aria-valuenow', String(rounded));
-  if (status) els.statusText.textContent = status;
-
-  if (state.startTime > 0) {
-    const elapsed = (performance.now() - state.startTime) / 1000;
-    els.elapsedText.textContent = `Elapsed ${formatTime(elapsed)}`;
-    if (clamped > 3 && clamped < 100) {
-      const total = elapsed / (clamped / 100);
-      els.etaText.textContent = `ETA ${formatTime(Math.max(0, total - elapsed))}`;
-    } else if (clamped >= 100) {
-      els.etaText.textContent = 'ETA 0:00';
-    } else {
-      els.etaText.textContent = 'ETA --:--';
-    }
+  if (status) {
+    state.lastStatus = status;
+    els.statusText.textContent = status;
   }
+  updateElapsedDisplay();
 }
 
 function setControlsDisabled(disabled) {
@@ -293,14 +319,31 @@ async function getFFmpeg() {
 
   const ffmpeg = new FFmpeg();
   ffmpeg.on('log', ({ message }) => {
-    if (state.logBuffer) {
-      state.logBuffer.push(message);
+    if (!message) return;
+    state.logTail.push(message);
+    if (state.logTail.length > 12) state.logTail.shift();
+
+    if (state.busy && state.meta && state.meta.duration > 0) {
+      const t = parseTimeFromLog(message);
+      if (t !== null) {
+        const ratio = Math.max(0, Math.min(1, t / state.meta.duration));
+        const pct = 10 + ratio * 88;
+        const frameMatch = message.match(/frame=\s*(\d+)/);
+        const status = frameMatch ? `Encoding (frame ${frameMatch[1]})...` : 'Encoding...';
+        if (pct >= state.lastPct) {
+          setProgress(pct, status);
+        } else {
+          els.statusText.textContent = status;
+        }
+      }
     }
   });
   ffmpeg.on('progress', ({ progress }) => {
     if (!Number.isFinite(progress)) return;
     const pct = 10 + Math.max(0, Math.min(1, progress)) * 88;
-    setProgress(pct, 'Encoding...');
+    if (pct >= state.lastPct) {
+      setProgress(pct, state.lastStatus || 'Encoding...');
+    }
   });
 
   const mt = window.crossOriginIsolated;
@@ -332,17 +375,30 @@ async function runEncode() {
 
   state.busy = true;
   state.startTime = performance.now();
+  state.lastPct = 0;
+  state.logTail = [];
   setControlsDisabled(true);
   els.resultPanel.hidden = true;
   els.progressPanel.hidden = false;
   setProgress(0, 'Initializing...');
+  startElapsedTimer();
   await requestWakeLock();
 
   let inputName = 'input.mp4';
   const outputName = 'output.mp4';
   let ffmpeg = null;
+  let failed = false;
 
   try {
+    setProgress(2, 'Inspecting video...');
+    const probe = await probeMp4File(state.file).catch(() => null);
+
+    updateProfileSummary();
+    if (probe && probe.isHDR) {
+      els.profileSummary.textContent +=
+        ' · Warning: HDR/HLG detected; browser WASM lacks zscale tone-mapping, so colors may look flat.';
+    }
+
     ffmpeg = await getFFmpeg();
     const { fetchFile } = window.FFmpegUtil;
 
@@ -352,35 +408,6 @@ async function runEncode() {
 
     setProgress(6, 'Reading video into memory...');
     await ffmpeg.writeFile(inputName, await fetchFile(state.file));
-
-    if (state.hasZscale === null) {
-      state.logBuffer = [];
-      try {
-        await ffmpeg.exec(['-hide_banner', '-filters']);
-        state.hasZscale = state.logBuffer.some((line) => /\bzscale\b/.test(line));
-      } catch {
-        state.hasZscale = false;
-      }
-    }
-
-    setProgress(8, 'Inspecting streams...');
-    state.logBuffer = [];
-    try {
-      await ffmpeg.exec(['-hide_banner', '-i', inputName]);
-    } catch {
-      // FFmpeg returns non-zero when run with no output file; logs still contain stream info.
-    }
-    const probe = {
-      ...parseProbeLog(state.logBuffer.join('\n')),
-      hasZscale: state.hasZscale,
-    };
-    state.logBuffer = null;
-
-    updateProfileSummary();
-    if (probe.isHDR && !probe.hasZscale) {
-      els.profileSummary.textContent +=
-        ' · Warning: HDR/HLG detected; browser WASM lacks zscale tone-mapping, so colors may look flat.';
-    }
 
     const profile = getEncodingProfile(state.settings);
     const args = buildFFmpegArgs({
@@ -394,7 +421,8 @@ async function runEncode() {
     setProgress(10, 'Encoding...');
     const exitCode = await ffmpeg.exec(args);
     if (exitCode !== 0) {
-      throw new Error(`FFmpeg exited with code ${exitCode}.`);
+      const tail = state.logTail.slice(-4).join(' | ');
+      throw new Error(`FFmpeg exited with code ${exitCode}.${tail ? ` ${tail}` : ''}`);
     }
 
     setProgress(99, 'Finalizing MP4...');
@@ -412,20 +440,31 @@ async function runEncode() {
     setProgress(100, 'Done');
     els.resultPanel.hidden = false;
   } catch (err) {
+    failed = true;
     const message = err instanceof Error ? err.message : 'Encoding failed.';
     showError(message);
     els.statusText.textContent = 'Failed';
   } finally {
+    stopElapsedTimer();
     if (ffmpeg) {
-      try {
-        await ffmpeg.deleteFile(inputName);
-      } catch {
-        // ignore
-      }
-      try {
-        await ffmpeg.deleteFile(outputName);
-      } catch {
-        // ignore
+      if (failed) {
+        try {
+          ffmpeg.terminate();
+        } catch {
+          // ignore
+        }
+        state.ffmpeg = null;
+      } else {
+        try {
+          await ffmpeg.deleteFile(inputName);
+        } catch {
+          // ignore
+        }
+        try {
+          await ffmpeg.deleteFile(outputName);
+        } catch {
+          // ignore
+        }
       }
     }
     await releaseWakeLock();
