@@ -49,6 +49,7 @@ const els = {
   progressFill: document.getElementById('progress-fill'),
   elapsedText: document.getElementById('elapsed-text'),
   etaText: document.getElementById('eta-text'),
+  logLine: document.getElementById('log-line'),
   resultPanel: document.getElementById('result-panel'),
   resOrigSize: document.getElementById('res-orig-size'),
   resOutSize: document.getElementById('res-out-size'),
@@ -60,13 +61,8 @@ const els = {
 };
 
 function updateModeBadge() {
-  if (window.crossOriginIsolated) {
-    els.modeBadge.textContent = 'Multi-thread';
-    els.modeBadge.title = 'SharedArrayBuffer active (fast multi-threaded WASM)';
-  } else {
-    els.modeBadge.textContent = 'Single-thread';
-    els.modeBadge.title = 'Serve over HTTPS or localhost with COOP/COEP headers for multi-threading';
-  }
+  els.modeBadge.textContent = 'Local WASM';
+  els.modeBadge.title = 'Single-threaded @ffmpeg/core (avoids core-mt libx264/HEVC deadlock)';
 }
 
 function updateProfileSummary() {
@@ -323,6 +319,11 @@ async function getFFmpeg() {
     state.logTail.push(message);
     if (state.logTail.length > 12) state.logTail.shift();
 
+    if (state.busy && els.logLine) {
+      els.logLine.textContent = message.trim();
+      els.logLine.hidden = false;
+    }
+
     if (state.busy && state.meta && state.meta.duration > 0) {
       const t = parseTimeFromLog(message);
       if (t !== null) {
@@ -346,22 +347,17 @@ async function getFFmpeg() {
     }
   });
 
-  const mt = window.crossOriginIsolated;
-  const coreDir = mt ? 'core-mt' : 'core';
-  const corePkg = mt ? '@ffmpeg/core-mt' : '@ffmpeg/core';
-  const hasLocalCore = await urlExists(`./vendor/${coreDir}/ffmpeg-core.js`);
+  // Use single-threaded @ffmpeg/core@0.12.6 because @ffmpeg/core-mt@0.12.6 deadlocks
+  // in Emscripten pthreads when combining HEVC decode + libx264 encode + AAC.
+  const hasLocalCore = await urlExists('./vendor/core/ffmpeg-core.js');
   const coreBase = hasLocalCore
-    ? `./vendor/${coreDir}`
-    : `https://cdn.jsdelivr.net/npm/${corePkg}@${CORE_VERSION}/dist/umd`;
+    ? './vendor/core'
+    : `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE_VERSION}/dist/umd`;
 
   const loadConfig = {
     coreURL: await toBlobURL(`${coreBase}/ffmpeg-core.js`, 'text/javascript'),
     wasmURL: await toBlobURL(`${coreBase}/ffmpeg-core.wasm`, 'application/wasm'),
   };
-
-  if (mt) {
-    loadConfig.workerURL = await toBlobURL(`${coreBase}/ffmpeg-core.worker.js`, 'text/javascript');
-  }
 
   await ffmpeg.load(loadConfig);
   state.ffmpeg = ffmpeg;
@@ -377,6 +373,8 @@ async function runEncode() {
   state.startTime = performance.now();
   state.lastPct = 0;
   state.logTail = [];
+  els.logLine.textContent = '';
+  els.logLine.hidden = true;
   setControlsDisabled(true);
   els.resultPanel.hidden = true;
   els.progressPanel.hidden = false;
