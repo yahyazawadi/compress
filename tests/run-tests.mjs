@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
   getEncodingProfile,
+  parseProbeLog,
   buildFilterChain,
   buildFFmpegArgs,
   buildOutputName,
@@ -18,6 +19,7 @@ const outputDir = path.join(__dirname, 'output');
 
 const FFMPEG = process.env.FFMPEG_PATH || 'C:\\Users\\CLICK\\.stacher\\ffmpeg.exe';
 const FFPROBE = process.env.FFPROBE_PATH || 'C:\\Users\\CLICK\\.stacher\\ffprobe.exe';
+const REAL_IPHONE_CLIP = 'C:\\Users\\CLICK\\Downloads\\IMG_2795.MOV';
 
 let passed = 0;
 async function test(name, fn) {
@@ -33,6 +35,12 @@ function ffprobeJson(filePath) {
     { encoding: 'utf8' }
   );
   return JSON.parse(out);
+}
+
+function probeViaFFmpegLog(filePath, hasZscale = true) {
+  const res = spawnSync(FFMPEG, ['-hide_banner', '-i', filePath], { encoding: 'utf8' });
+  const text = `${res.stdout || ''}\n${res.stderr || ''}`;
+  return { ...parseProbeLog(text), hasZscale };
 }
 
 function moovBeforeMdat(filePath) {
@@ -89,6 +97,21 @@ await test('profile tunes CRF and bitrate caps for 720p60 / 1080p30 / 1080p60', 
   const p1080_60 = getEncodingProfile({ resolution: '1080', fps: '60' });
   assert.equal(p1080_60.crf, 19);
   assert.equal(p1080_60.maxrate, '16M');
+});
+
+await test('parseProbeLog skips Apple apac audio and detects HDR/10-bit', () => {
+  const sample = `
+  Stream #0:0[0x1](und): Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv, bt2020nc/bt2020/arib-std-b67), 1920x1080
+    Side data:
+      DOVI configuration record: version: 1.0, profile: 8
+  Stream #0:1[0x2](und): Audio: none (apac / 0x63617061), 48000 Hz, 4.0, 383 kb/s (default)
+  Stream #0:2[0x3](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 184 kb/s
+  `;
+  const info = parseProbeLog(sample);
+  assert.equal(info.audioStreamIndex, 2);
+  assert.equal(info.hasAudio, true);
+  assert.equal(info.isHDR, true);
+  assert.equal(info.is10Bit, true);
 });
 
 await test('filter chain preserves orientation and omits denoise when disabled', () => {
@@ -172,67 +195,105 @@ try {
   serverProc.kill();
 }
 
-// ---------- 3. Real FFmpeg encode tests using synthetic fixtures ----------
+// ---------- 3. Real FFmpeg encode tests (synthetic fixtures) ----------
 fs.mkdirSync(outputDir, { recursive: true });
 
 if (fs.existsSync(FFMPEG) && fs.existsSync(FFPROBE)) {
   const cases = [
     {
       name: 'landscape 1080p30 -> 720p30 H.264 BT.709 faststart',
-      input: 'landscape_1080p30.mp4',
+      inputPath: path.join(fixturesDir, 'landscape_1080p30.mp4'),
       meta: { width: 1920, height: 1080 },
       settings: { resolution: '720', fps: '30', denoise: 'on', preset: 'medium' },
       expect: { width: 1280, height: 720, fps: '30/1', hasAudio: true },
     },
     {
       name: 'landscape 1080p30 -> 1080p60 H.264 BT.709 faststart',
-      input: 'landscape_1080p30.mp4',
+      inputPath: path.join(fixturesDir, 'landscape_1080p30.mp4'),
       meta: { width: 1920, height: 1080 },
       settings: { resolution: '1080', fps: '60', denoise: 'off', preset: 'medium' },
       expect: { width: 1920, height: 1080, fps: '60/1', hasAudio: true },
     },
     {
       name: 'portrait HEVC 1080p60 .mov -> 720p30 portrait H.264',
-      input: 'portrait_1080p60.mov',
+      inputPath: path.join(fixturesDir, 'portrait_1080p60.mov'),
       meta: { width: 1080, height: 1920 },
       settings: { resolution: '720', fps: '30', denoise: 'on', preset: 'medium' },
       expect: { width: 720, height: 1280, fps: '30/1', hasAudio: true },
     },
     {
       name: 'rotated iPhone-style .mov (1920x1080 rotate 90) -> 720x1280 portrait',
-      input: 'rotated_1080p30.mov',
+      inputPath: path.join(fixturesDir, 'rotated_1080p30.mov'),
       meta: { width: 1080, height: 1920 },
       settings: { resolution: '720', fps: '30', denoise: 'on', preset: 'medium' },
       expect: { width: 720, height: 1280, fps: '30/1', hasAudio: true },
     },
     {
       name: 'silent 720p30 -> 1080p30 does not upscale or fail on missing audio',
-      input: 'silent_720p30.mp4',
+      inputPath: path.join(fixturesDir, 'silent_720p30.mp4'),
       meta: { width: 1280, height: 720 },
       settings: { resolution: '1080', fps: '30', denoise: 'on', preset: 'medium' },
       expect: { width: 1280, height: 720, fps: '30/1', hasAudio: false },
     },
   ];
 
+  // ---------- 4. Real iPhone 18 Pro Max IMG_2795.MOV matrix (all 4 combos) ----------
+  if (fs.existsSync(REAL_IPHONE_CLIP)) {
+    const iphoneProbe = probeViaFFmpegLog(REAL_IPHONE_CLIP, true);
+    await test('IMG_2795.MOV probe detects HDR/10-bit and picks AAC stream 2 (skips apac)', () => {
+      assert.equal(iphoneProbe.audioStreamIndex, 2);
+      assert.equal(iphoneProbe.hasAudio, true);
+      assert.equal(iphoneProbe.isHDR, true);
+      assert.equal(iphoneProbe.is10Bit, true);
+    });
+
+    for (const settings of [
+      { resolution: '720', fps: '30', denoise: 'on', preset: 'medium' },
+      { resolution: '720', fps: '60', denoise: 'on', preset: 'medium' },
+      { resolution: '1080', fps: '30', denoise: 'off', preset: 'slow' },
+      { resolution: '1080', fps: '60', denoise: 'on', preset: 'medium' },
+    ]) {
+      cases.push({
+        name: `IMG_2795.MOV -> ${settings.resolution}p ${settings.fps}fps (denoise=${settings.denoise}, preset=${settings.preset})`,
+        inputPath: REAL_IPHONE_CLIP,
+        meta: { width: 1080, height: 1920 },
+        probe: iphoneProbe,
+        settings,
+        expect: {
+          width: settings.resolution === '1080' ? 1080 : 720,
+          height: settings.resolution === '1080' ? 1920 : 1280,
+          fps: settings.fps === '60' ? '60/1' : '30/1',
+          hasAudio: true,
+          stripGps: true,
+        },
+      });
+    }
+  }
+
   for (const tc of cases) {
     await test(`encode: ${tc.name}`, () => {
-      const inputPath = path.join(fixturesDir, tc.input);
-      assert.ok(fs.existsSync(inputPath), `Missing fixture: ${inputPath}`);
+      assert.ok(fs.existsSync(tc.inputPath), `Missing fixture: ${tc.inputPath}`);
 
       const profile = getEncodingProfile(tc.settings);
-      const outputPath = path.join(outputDir, `${path.parse(tc.input).name}_${profile.resLabel}_${profile.fps}.mp4`);
+      const probe = tc.probe || probeViaFFmpegLog(tc.inputPath, true);
+      const base = path.parse(tc.inputPath).name;
+      const outputPath = path.join(
+        outputDir,
+        `${base}_${profile.resLabel}_${profile.fps}_${tc.settings.denoise}_${tc.settings.preset}.mp4`
+      );
       const args = buildFFmpegArgs({
-        inputName: inputPath,
+        inputName: tc.inputPath,
         outputName: outputPath,
         profile,
         meta: tc.meta,
+        probe,
       });
 
       runFFmpeg(args);
 
-      const probe = ffprobeJson(outputPath);
-      const v = probe.streams.find((s) => s.codec_type === 'video');
-      const a = probe.streams.find((s) => s.codec_type === 'audio');
+      const probeOut = ffprobeJson(outputPath);
+      const v = probeOut.streams.find((s) => s.codec_type === 'video');
+      const a = probeOut.streams.find((s) => s.codec_type === 'audio');
 
       assert.ok(v, 'Missing video stream');
       assert.equal(v.codec_name, 'h264');
@@ -253,7 +314,18 @@ if (fs.existsSync(FFMPEG) && fs.existsSync(FFPROBE)) {
         assert.equal(a, undefined, 'Did not expect audio stream');
       }
 
+      if (tc.expect.stripGps) {
+        const tags = JSON.stringify(probeOut.format.tags || {});
+        assert.ok(!tags.includes('location'), 'GPS/location metadata should be stripped');
+      }
+
       assert.ok(moovBeforeMdat(outputPath), 'Expected moov atom before mdat (+faststart)');
+
+      if (tc.inputPath === REAL_IPHONE_CLIP) {
+        const inMB = (fs.statSync(tc.inputPath).size / 1048576).toFixed(2);
+        const outMB = (fs.statSync(outputPath).size / 1048576).toFixed(2);
+        console.log(`      size: ${inMB} MB -> ${outMB} MB (${v.width}x${v.height} @ ${v.r_frame_rate})`);
+      }
     });
   }
 }

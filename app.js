@@ -1,5 +1,6 @@
 import {
   getEncodingProfile,
+  parseProbeLog,
   buildFFmpegArgs,
   buildOutputName,
 } from './encoder-config.js';
@@ -18,6 +19,8 @@ const state = {
   },
   busy: false,
   ffmpeg: null,
+  hasZscale: null,
+  logBuffer: [],
   outputUrl: null,
   startTime: 0,
   wakeLock: null,
@@ -289,6 +292,11 @@ async function getFFmpeg() {
   const { toBlobURL } = window.FFmpegUtil;
 
   const ffmpeg = new FFmpeg();
+  ffmpeg.on('log', ({ message }) => {
+    if (state.logBuffer) {
+      state.logBuffer.push(message);
+    }
+  });
   ffmpeg.on('progress', ({ progress }) => {
     if (!Number.isFinite(progress)) return;
     const pct = 10 + Math.max(0, Math.min(1, progress)) * 88;
@@ -345,12 +353,42 @@ async function runEncode() {
     setProgress(6, 'Reading video into memory...');
     await ffmpeg.writeFile(inputName, await fetchFile(state.file));
 
+    if (state.hasZscale === null) {
+      state.logBuffer = [];
+      try {
+        await ffmpeg.exec(['-hide_banner', '-filters']);
+        state.hasZscale = state.logBuffer.some((line) => /\bzscale\b/.test(line));
+      } catch {
+        state.hasZscale = false;
+      }
+    }
+
+    setProgress(8, 'Inspecting streams...');
+    state.logBuffer = [];
+    try {
+      await ffmpeg.exec(['-hide_banner', '-i', inputName]);
+    } catch {
+      // FFmpeg returns non-zero when run with no output file; logs still contain stream info.
+    }
+    const probe = {
+      ...parseProbeLog(state.logBuffer.join('\n')),
+      hasZscale: state.hasZscale,
+    };
+    state.logBuffer = null;
+
+    updateProfileSummary();
+    if (probe.isHDR && !probe.hasZscale) {
+      els.profileSummary.textContent +=
+        ' · Warning: HDR/HLG detected; browser WASM lacks zscale tone-mapping, so colors may look flat.';
+    }
+
     const profile = getEncodingProfile(state.settings);
     const args = buildFFmpegArgs({
       inputName,
       outputName,
       profile,
       meta: state.meta,
+      probe,
     });
 
     setProgress(10, 'Encoding...');
