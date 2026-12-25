@@ -1,0 +1,4 @@
+tests/fixtures/
+tests/output/
+.tmp-pkg/
+node_modules/
